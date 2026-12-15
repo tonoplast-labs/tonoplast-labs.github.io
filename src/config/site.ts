@@ -1,15 +1,16 @@
 export const SITE = {
   name: 'Tonoplast',
   tagline: 'Local-first operational supply chain reconciliation & 3-way AP defense.',
-  version: '0.3.3',
+  version: '0.3.5',
   license: 'MIT Open Core',
   // Override via SITE_URL env when moving to a custom domain; update auditBooking when a scheduling URL or mailbox is ready.
   links: {
     website: 'https://tonoplast-labs.github.io/',
     github: 'https://github.com/tonoplast-labs/tonoplast',
     releases: 'https://github.com/tonoplast-labs/tonoplast/releases',
-    desktopWindows: 'https://github.com/tonoplast-labs/tonoplast/releases/latest/download/tonoplast-desktop-windows-x64.zip',
-    desktopMacos: 'https://github.com/tonoplast-labs/tonoplast/releases/latest/download/tonoplast-desktop-macos.tar.gz',
+    desktopWindows: 'https://github.com/tonoplast-labs/tonoplast/releases/latest/download/tonoplast-desktop-windows-x64-setup.exe',
+    desktopWindowsPortable: 'https://github.com/tonoplast-labs/tonoplast/releases/latest/download/tonoplast-desktop-windows-x64.zip',
+    desktopMacos: 'https://github.com/tonoplast-labs/tonoplast/releases/latest/download/tonoplast-desktop-macos.dmg',
     discussions: 'https://github.com/tonoplast-labs/tonoplast/discussions',
     issues: 'https://github.com/tonoplast-labs/tonoplast/issues',
     security: 'https://github.com/tonoplast-labs/tonoplast/blob/main/SECURITY.md',
