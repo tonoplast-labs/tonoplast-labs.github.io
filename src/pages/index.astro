@@ -8,152 +8,358 @@ const base = import.meta.env.BASE_URL.endsWith('/')
   ? import.meta.env.BASE_URL
   : `${import.meta.env.BASE_URL}/`;
 
+const auditSamples = [
+  {
+    id: 'vinv-9007',
+    label: 'Weight vs. Piece Overbill',
+    invoice: 'VINV-2026-9007',
+    poRef: 'PO-2026-8810 · AXL-HUB-DUC-14',
+    rawInput: 'Vendor billed 600 EA @ 6,200/EA (3,720,000 total) against ASN-L-9011.',
+    ruleApplied: 'normalize_uom_quantity(3.312 MT, 18.4 kg/hub) = 180 EA physically received in GRN.',
+    verdict: 'Blocked: exceeds GRN',
+    verdictTone: 'bg-danger-soft text-danger border-danger/30',
+    blocked: '2,604,000',
+    approved: '1,116,000',
+    explanation: '420 unreceipted hubs withheld pre-payment without flagging valid partial deliveries.',
+  },
+  {
+    id: 'vinv-9009',
+    label: 'Compound Rate + Qty Drift',
+    invoice: 'VINV-2026-9009',
+    poRef: 'PO-2026-8813 · EVC-STA-LAM-01',
+    rawInput: 'Invoice bills 4.0 MT @ 335,000/MT (1,340,000) vs. 3.15 MT GRN at 310/kg PO rate.',
+    ruleApplied: 'Decomposes excess qty (850 kg × 335 = 284,750) + rate variance (3,150 kg × 25 = 78,750).',
+    verdict: 'Rate + qty overcharge',
+    verdictTone: 'bg-warning-soft text-warning border-warning/30',
+    blocked: '363,500',
+    approved: '976,500',
+    explanation: 'Zero double-counting between quantity excess and unit-price creep across MT/kg conversions.',
+  },
+  {
+    id: 'vinv-9003',
+    label: 'Duplicate Invoice Bill',
+    invoice: 'VINV-2026-9003',
+    poRef: 'PO-2026-8804 · ENG-CRK-5140-01',
+    rawInput: 'Resubmitted vendor bill for 200 EA @ 28,500/EA against an already-matched PO.',
+    ruleApplied: 'Windowed bill-hash and PO capacity check blocks cumulative invoicing past GRN ceiling.',
+    verdict: 'Duplicate invoice',
+    verdictTone: 'bg-danger-soft text-danger border-danger/30',
+    blocked: '5,700,000',
+    approved: '0',
+    explanation: 'Duplicate release stopped before AP batch export while the first settled line stays approved.',
+  },
+  {
+    id: 'vinv-9008',
+    label: 'Valid Pack Conversion',
+    invoice: 'VINV-2026-9008',
+    poRef: 'PO-2026-8812 · AXL-SEL-FKM-85',
+    rawInput: 'ASN received as 10 BOX_200; invoice bills 2,000 EA @ 195/EA (390,000).',
+    ruleApplied: 'UOM synonym pack expansion maps 10 × BOX_200 → 2,000 EA cleanly inside DuckDB.',
+    verdict: 'Clean 3-way match',
+    verdictTone: 'bg-forest-tint text-forest border-forest/30',
+    blocked: '0',
+    approved: '390,000',
+    explanation: 'Valid supplier pack invoices clear automatically with zero false-positive AP holds.',
+  },
+];
+
 const capabilities = [
   {
-    tag: 'Cash Defense · Tab 6',
-    title: '3-Way AP Matching (PO ↔ GRN ↔ Invoice)',
+    scope: 'Cash Defense · 3-Way AP',
+    title: '3-Way AP Matching across PO, GRN, and Invoice',
     description:
-      'Catches duplicate vendor invoices, unit mismatches (MT vs EA vs BOX_200), PO rate creep, and over-invoiced short deliveries before accounts payable releases cash — without double-counting compound rate + quantity deltas.',
-    highlight: '30.5% pre-payment leak flagged in synthetic benchmark',
+      'Isolates duplicate vendor invoices, pack/weight mismatches (MT vs. EA vs. BOX_200), PO rate creep, and short-delivery overbilling before accounts payable releases funds — decomposing compound rate and quantity variances without double-counting.',
+    proof: '30.5% leak flagged (seed=202610) · 57/57 caught on BPIC19 SAP log',
   },
   {
-    tag: 'Inventory Truth · Tab 2',
+    scope: 'Inventory Truth · ATP',
     title: 'True Pickable ATP vs. ERP Phantom Stock',
     description:
-      'Separates ERP book totals from physical WMS bin counts and lets SAP MB52 users choose strictly unrestricted stock vs gross physical buckets so planners never schedule phantom material.',
-    highlight: '13,855 phantom units isolated before dispatch',
+      'Reconciles ERP ledger totals against physical warehouse bin counts and lets SAP MB52 exports filter strictly unrestricted stock versus gross physical buckets so planners never release assembly schedules on unpickable material.',
+    proof: '13,855 phantom units isolated before line dispatch',
   },
   {
-    tag: 'Production Continuity · Tab 1',
-    title: 'Recursive Multi-Level BOM Starvation SQL',
+    scope: 'Production · BOM SQL',
+    title: 'Recursive Multi-Level BOM Starvation Views',
     description:
-      'Runs recursive DuckDB SQL explosions across active assembly schedules, deduplicating split ASNs and unit-harmonized receipts to separate false UOM alarms from genuine line-stoppage risk.',
-    highlight: '207.60M in false stoppage alarms cleared automatically',
+      'Runs recursive DuckDB SQL explosions across active build schedules, deduplicating split ASN retransmissions and unit-harmonized receipts to separate false UOM alerts from real line-stoppage risk.',
+    proof: '207.60M false stoppage alarms cleared · 1.17s recursive BOM at 1M rows',
   },
   {
-    tag: 'No-Code Onboarding · Tab 3',
-    title: '10-Second Interactive CSV / XLSX Mapper',
+    scope: 'No-Code ETL · Import',
+    title: 'Interactive CSV, XLSX, and PDF Column Mapper',
     description:
-      'Upload multi-sheet workbooks or raw SAP, TallyPrime, and Zoho exports, preview sample rows, preserve leading-zero IDs, auto-parse regional DD.MM.YYYY dates, and save reusable JSON mapping profiles.',
-    highlight: 'Zero Python edits required to onboard real spreadsheets',
+      'Ingest raw SAP (MB52 / ME2N), TallyPrime, Zoho, or supplier attachments. Preview rows live, preserve leading-zero part IDs, normalize regional DD.MM.YYYY dates, and save reusable JSON mapping profiles.',
+    proof: '7/7 Austin PO headers auto-mapped · 98.92% UOM row coverage',
   },
 ];
 
-const guarantees = [
-  { label: 'Local Execution', value: 'Embedded DuckDB (Zero Cloud Upload)' },
-  { label: 'Engine Philosophy', value: 'Deterministic UDFs (Never Fabricates Fields)' },
-  { label: 'Audit Artifact', value: '6-Sheet Excel + SHA-256 Hash Chain' },
-  { label: 'License Model', value: 'MIT Open Core + Plugin Architecture' },
+const pipelineStages = [
+  {
+    stage: 'Load raw ERP & supplier sheets',
+    detail:
+      'Drop CSV, multi-sheet Excel workbooks, or ruled PDF invoices into the Import Mapper, or stream records locally via FastAPI /api/v1/ingest without leaving your network.',
+  },
+  {
+    stage: 'Normalize inside embedded DuckDB',
+    detail:
+      'Python UDFs bound directly inside SQL harmonize BOX/BAG/CRATE packs, MT-to-KG/EA unit weights, supplier part aliases, and duplicate ASN payloads in milliseconds.',
+  },
+  {
+    stage: 'Quarantine leaks & export verified proof',
+    detail:
+      'Review triage queues side by side, test allocation shifts in What-If Simulation, and export a 6-sheet Excel packet sealed with a SHA-256 audit hash chain.',
+  },
 ];
 
-const workflowSteps = [
+const benchmarkEvidence = [
   {
-    step: '01',
-    title: 'Load messy ERP & vendor spreadsheets',
-    body: 'Drop CSV or multi-sheet Excel files from SAP (MB52 / ME2N), TallyPrime, Zoho, or supplier emails into the interactive Column Mapper — or push via FastAPI /api/v1/ingest.',
+    source: 'Third-Party · Real SAP P2P',
+    dataset: 'BPI Challenge 2019',
+    headline: SITE.externalBenchmarks.bpicCaught,
+    detail: `Reconciled ${SITE.externalBenchmarks.bpicItemsEvaluated} (${SITE.externalBenchmarks.bpicSampleLabel}) in ${SITE.externalBenchmarks.bpicReconcileTime}; caught all 57 excess-receipt and unreceipted lines with ${SITE.externalBenchmarks.bpicCleanMatches}.`,
   },
   {
-    step: '02',
-    title: 'Normalize UOMs, SKUs & dates deterministically',
-    body: 'Python UDFs bound directly inside DuckDB harmonize BOX/BAG/CRATE packs, MT-to-KG/EA conversions, supplier part aliases, and duplicate ASN retransmissions in milliseconds.',
+    source: 'Third-Party · Public POs',
+    dataset: 'City of Austin (3ebq-e9iz)',
+    headline: SITE.externalBenchmarks.austinRows,
+    detail: `Ingested ${SITE.externalBenchmarks.austinDetail} into DuckDB in ${SITE.externalBenchmarks.austinIngestTime}; ${SITE.externalBenchmarks.austinAutoMap} auto-mapped with ${SITE.externalBenchmarks.austinUomCoverage}.`,
   },
   {
-    step: '03',
-    title: 'Block leaks & export verifiable proof',
-    body: 'Review exception queues visually, test allocation shifts in What-If Simulation, and export a 6-sheet Excel reconciliation workbook locked with a SHA-256 audit ledger.',
+    source: 'Third-Party · B2B PDFs',
+    dataset: 'ZUGFeRD / Factur-X Corpus',
+    headline: SITE.externalBenchmarks.zugferdExtracted,
+    detail: `Extracted ruled EU invoice tables verbatim in ${SITE.externalBenchmarks.zugferdTime} via tonoplast[pdf] with 0 crashes (${SITE.externalBenchmarks.zugferdHonestNote}).`,
+  },
+  {
+    source: `QA Suite · v${SITE.version}`,
+    dataset: 'Scale, Chaos & Privacy',
+    headline: SITE.qaVerified.scaleTotal,
+    detail: `${SITE.qaVerified.scaleDetail}; ${SITE.qaVerified.chaosF1} (${SITE.qaVerified.chaosDetail}); ${SITE.qaVerified.privacyCalls} verified.`,
+  },
+];
+
+const plantSummaryRows = [
+  {
+    metric: '3-Way AP Pre-Pay Blocked',
+    value: SITE.benchmarks.apBlockedTotal,
+    tone: 'text-danger',
+    note: `${SITE.benchmarks.apBlockedPct} withheld across ${SITE.benchmarks.apFlaggedCount} (${SITE.benchmarks.apBilledTotal} billed)`,
+  },
+  {
+    metric: 'Verified Approved Payable',
+    value: SITE.benchmarks.apPayableApproved,
+    tone: 'text-canopy',
+    note: 'Clean matches plus verified GRN-backed partial quantities',
+  },
+  {
+    metric: 'False Stoppage Alarms Cleared',
+    value: SITE.benchmarks.falseAlarmsCleared,
+    tone: 'text-forest',
+    note: `Unreconciled ${SITE.benchmarks.unreconciledExposure} narrowed to ${SITE.benchmarks.confirmedNetExposure} confirmed net exposure`,
+  },
+  {
+    metric: 'Phantom Inventory Isolated',
+    value: `${SITE.benchmarks.phantomUnits} units`,
+    tone: 'text-ink',
+    note: `${SITE.benchmarks.phantomValue} unpickable ERP book vs. WMS physical bin delta`,
   },
 ];
 ---
 
 <BaseLayout title="Tonoplast — Local-First Supply Chain Reconciliation & 3-Way AP Defense">
-  <!-- Hero -->
-  <section class="relative overflow-hidden border-b border-border grid-pattern">
-    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-12 pb-16 lg:pt-16 lg:pb-20 space-y-12">
-      <div class="mx-auto max-w-4xl text-center space-y-6">
-        <div class="inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-forest/25 bg-surface px-3.5 py-1 text-xs font-medium text-canopy shadow-2xs">
-          <span class="h-2 w-2 rounded-full bg-forest" aria-hidden="true"></span>
-          <span>v{SITE.version} &bull; MIT Open Core</span>
-          <span class="text-border">|</span>
-          <span>100% Local DuckDB &bull; Zero Cloud Upload</span>
-        </div>
+  <!-- 1. Opening Thesis & Live Workbench -->
+  <section class="bg-chrome border-b border-border">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 lg:py-16">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+        <div class="lg:col-span-5 space-y-6">
+          <h1 class="text-3xl sm:text-4xl lg:text-[2.5rem] font-extrabold tracking-[-0.025em] text-canopy leading-[1.1]">
+            Stop paying overbilled invoices and phantom stock.
+          </h1>
 
-        <h1 class="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-canopy leading-[1.08]">
-          Stop paying overbilled vendor invoices and scheduling on phantom stock.
-        </h1>
+          <p class="text-base sm:text-lg text-slate leading-relaxed max-w-[52ch]">
+            Tonoplast reconciles messy Purchase Orders, GRNs, bin counts, and supplier bills inside embedded DuckDB on your own laptop — catching billing leaks and BOM shortages in seconds without an ERP overhaul.
+          </p>
 
-        <p class="mx-auto max-w-2xl text-base sm:text-lg text-moss leading-relaxed">
-          Tonoplast reconciles messy Purchase Orders, GRNs/ASNs, WMS bin counts, and supplier invoices inside an embedded DuckDB engine on your own machine &mdash; exposing cash leaks and BOM shortages in seconds without an ERP overhaul.
-        </p>
-
-        <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
-          <a
-            href={`${base}download/`}
-            class="inline-flex items-center justify-center rounded-xl bg-forest px-6 py-3 text-sm sm:text-base font-semibold text-white shadow-sm hover:bg-canopy transition-colors"
-          >
-            Download v{SITE.version}
-          </a>
-          <a
-            href="#pilot-audit"
-            class="inline-flex items-center justify-center rounded-xl border border-border bg-surface px-6 py-3 text-sm sm:text-base font-semibold text-ink hover:border-forest/50 hover:bg-surface-muted transition-colors"
-          >
-            Book 15-Min Offline Audit
-          </a>
-          <a
-            href={SITE.links.caseStudy}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="inline-flex items-center justify-center rounded-xl px-4 py-3 text-sm font-semibold text-forest hover:underline"
-          >
-            Read Case Study #1 &#8599;
-          </a>
-        </div>
-      </div>
-
-      <InteractiveCockpitShowcase />
-    </div>
-  </section>
-
-  <!-- Trust & Architecture Guarantees -->
-  <section class="border-b border-border bg-surface">
-    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-6">
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {guarantees.map((item) => (
-          <div class="rounded-xl border border-border-light bg-ivory/60 px-4 py-3">
-            <div class="text-[11px] font-semibold uppercase tracking-wider text-moss">{item.label}</div>
-            <div class="mt-0.5 text-sm font-semibold text-canopy">{item.value}</div>
+          <div class="flex flex-wrap items-center gap-3 pt-1">
+            <a
+              href={`${base}download/`}
+              class="inline-flex items-center justify-center rounded-lg bg-forest px-5 py-3 text-sm sm:text-base font-semibold text-white hover:bg-canopy transition-[background-color] duration-150"
+            >
+              Download v{SITE.version}
+            </a>
+            <a
+              href="#pilot-audit"
+              class="inline-flex items-center justify-center rounded-lg border border-border bg-surface px-5 py-3 text-sm sm:text-base font-semibold text-ink hover:border-forest transition-[border-color] duration-150"
+            >
+              Book 15-Min Offline Audit
+            </a>
+            <a
+              href={SITE.links.caseStudy}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 px-2 py-2.5 text-sm font-semibold text-forest hover:underline"
+            >
+              <span>Read Case Study #1</span>
+              <svg class="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6 3.5h6.5V10M12.25 3.75 4.5 11.5" />
+              </svg>
+            </a>
           </div>
-        ))}
+
+          <dl class="pt-4 border-t border-border grid grid-cols-1 min-[440px]:grid-cols-3 gap-4 text-sm">
+            <div>
+              <dt class="text-xs text-slate">SAP P2P (BPIC19)</dt>
+              <dd class="mt-0.5 font-semibold text-canopy tabular-nums">57/57 caught</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-slate">Local DuckDB</dt>
+              <dd class="mt-0.5 font-semibold text-canopy tabular-nums">1M rows / 30.05s</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-slate">MIT Open Core</dt>
+              <dd class="mt-0.5 font-semibold text-canopy">0 outbound calls</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="lg:col-span-7">
+          <InteractiveCockpitShowcase />
+        </div>
       </div>
     </div>
   </section>
 
-  <!-- Core Capabilities -->
-  <section id="capabilities" class="py-16 lg:py-24 border-b border-border">
-    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-12">
+  <!-- 2. Interactive Input-to-Verdict Seam (Afterimage) -->
+  <section class="bg-surface border-b border-border py-14 lg:py-20">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-8">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div class="max-w-2xl space-y-2">
+          <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-canopy">
+            Inspect how Tonoplast resolves real vendor invoice traps.
+          </h2>
+          <p class="text-sm sm:text-base text-slate leading-relaxed">
+            Legacy VLOOKUP sheets fail when suppliers ship metric tons against piece-rate POs or resubmit settled bills. Select a reference line from <code translate="no" class="rounded bg-chrome px-1.5 py-0.5 text-xs text-ink">seed=202610</code> to inspect the exact DuckDB calculation.
+          </p>
+        </div>
+        <a
+          href={SITE.links.caseStudy}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-sm font-semibold text-forest hover:underline shrink-0"
+        >
+          Inspect full methodology
+        </a>
+      </div>
+
+      <div class="border border-border rounded-lg bg-surface-alt p-2 sm:p-3 grid grid-cols-1 lg:grid-cols-12 gap-2 sm:gap-3" data-line-inspector>
+        <div
+          class="lg:col-span-4 divide-y divide-border-subtle"
+          role="tablist"
+          aria-label="Sample 3-way AP exception lines"
+        >
+          {auditSamples.map((sample, idx) => (
+            <button
+              type="button"
+              role="tab"
+              id={`line-tab-${sample.id}`}
+              aria-selected={idx === 0 ? 'true' : 'false'}
+              aria-controls={`line-panel-${sample.id}`}
+              tabindex={idx === 0 ? 0 : -1}
+              data-line-target={sample.id}
+              class={`w-full text-left px-4 py-3.5 rounded-md transition-[background-color,color] duration-150 ${
+                idx === 0
+                  ? 'bg-surface font-semibold text-canopy shadow-2xs'
+                  : 'text-slate hover:bg-surface/60 hover:text-ink'
+              }`}
+            >
+              <div class="flex items-center justify-between gap-2 text-xs font-mono">
+                <span translate="no">{sample.invoice}</span>
+                <span class="tabular-nums font-semibold">
+                  {sample.blocked === '0' ? 'Clean' : `Blocked ${sample.blocked}`}
+                </span>
+              </div>
+              <div class="mt-1 text-sm">{sample.label}</div>
+            </button>
+          ))}
+        </div>
+
+        <div class="lg:col-span-8 bg-surface rounded-md" aria-live="polite">
+          {auditSamples.map((sample, idx) => (
+            <div
+              id={`line-panel-${sample.id}`}
+              role="tabpanel"
+              aria-labelledby={`line-tab-${sample.id}`}
+              data-line-panel={sample.id}
+              class={`${idx === 0 ? '' : 'hidden'} p-6 sm:p-8 space-y-6`}
+            >
+              <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-border-subtle">
+                <div>
+                  <h3 translate="no" class="text-lg font-bold text-ink font-mono">{sample.invoice}</h3>
+                  <p translate="no" class="text-xs font-mono text-slate mt-0.5">{sample.poRef}</p>
+                </div>
+                <span class={`inline-flex items-center rounded border px-2.5 py-0.5 text-xs font-semibold ${sample.verdictTone}`}>
+                  {sample.verdict}
+                </span>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
+                <div class="space-y-1.5">
+                  <div class="text-xs font-semibold text-slate">Raw Vendor &amp; ERP Input</div>
+                  <p class="text-ink leading-relaxed">{sample.rawInput}</p>
+                </div>
+                <div class="space-y-1.5">
+                  <div class="text-xs font-semibold text-slate">DuckDB Harmonization Rule</div>
+                  <p class="text-ink leading-relaxed">{sample.ruleApplied}</p>
+                </div>
+              </div>
+
+              <div class="pt-4 border-t border-border-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <p class="text-sm text-slate max-w-xl">{sample.explanation}</p>
+                <div class="flex items-center gap-6 shrink-0 font-mono tabular-nums text-sm">
+                  <div>
+                    <div class="text-xs text-slate font-sans">Blocked</div>
+                    <div class={`font-bold ${sample.blocked === '0' ? 'text-forest' : 'text-danger'}`}>
+                      {sample.blocked}
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate font-sans">Approved Payable</div>
+                    <div class="font-bold text-canopy">{sample.approved}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Operational Capabilities Ledger -->
+  <section id="capabilities" class="bg-chrome py-16 lg:py-24 border-b border-border">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-10">
       <div class="max-w-3xl space-y-3">
-        <p class="text-xs font-mono font-semibold uppercase tracking-widest text-forest">
-          Operational Reconciliation Suite
-        </p>
         <h2 class="text-2xl sm:text-4xl font-bold tracking-tight text-canopy">
-          Built for finance controllers, plant planners, and ops engineers who work in real spreadsheets.
+          Built for finance controllers, plant planners, and ops engineers working in real spreadsheets.
         </h2>
-        <p class="text-base text-moss leading-relaxed">
-          Legacy ERPs and brittle VLOOKUP macros break whenever a supplier ships metric tons against a piece-rate PO or uses vendor part codes. Tonoplast enforces deterministic math first and flags every unresolvable exception transparently.
+        <p class="text-base text-slate leading-relaxed max-w-[62ch]">
+          Tonoplast runs deterministic SQL and Python unit-conversion rules before throwing alarms, surfacing missing fields and unresolvable variances transparently.
         </p>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div class="border-t border-border divide-y divide-border">
         {capabilities.map((cap) => (
-          <article class="rounded-2xl border border-border bg-surface p-6 sm:p-8 shadow-2xs flex flex-col justify-between space-y-6">
-            <div class="space-y-3">
-              <span class="inline-flex rounded-md bg-sage-soft px-2.5 py-1 text-xs font-mono font-semibold text-forest">
-                {cap.tag}
-              </span>
-              <h3 class="text-xl font-bold text-ink">{cap.title}</h3>
-              <p class="text-sm sm:text-base text-moss leading-relaxed">{cap.description}</p>
+          <article class="py-7 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-8 items-start">
+            <div class="lg:col-span-4 space-y-1.5">
+              <div class="text-xs font-mono font-semibold text-forest">{cap.scope}</div>
+              <h3 class="text-lg sm:text-xl font-bold text-ink">{cap.title}</h3>
             </div>
-            <div class="pt-4 border-t border-border-light text-xs font-mono font-medium text-canopy">
-              &rarr; {cap.highlight}
+            <p class="lg:col-span-5 text-base text-slate leading-relaxed max-w-[56ch]">
+              {cap.description}
+            </p>
+            <div class="lg:col-span-3 lg:text-right text-xs font-mono font-medium text-canopy leading-relaxed">
+              {cap.proof}
             </div>
           </article>
         ))}
@@ -161,126 +367,124 @@ const workflowSteps = [
     </div>
   </section>
 
-  <!-- How It Works -->
-  <section class="py-16 lg:py-20 bg-surface border-b border-border">
+  <!-- 4. Three-Step Local Pipeline -->
+  <section class="bg-surface py-16 lg:py-20 border-b border-border">
     <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-10">
       <div class="max-w-2xl space-y-2">
-        <p class="text-xs font-mono font-semibold uppercase tracking-widest text-forest">
-          Deterministic Pipeline
-        </p>
         <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-canopy">
-          From raw ERP exports to SHA-256 verified Excel in three steps.
+          From raw ERP exports to a SHA-256 verified workbook.
         </h2>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {workflowSteps.map((item) => (
-          <div class="rounded-2xl border border-border bg-ivory/70 p-6 space-y-3">
-            <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-canopy text-xs font-mono font-bold text-white">
-              {item.step}
-            </span>
-            <h3 class="text-lg font-bold text-ink">{item.title}</h3>
-            <p class="text-sm text-moss leading-relaxed">{item.body}</p>
-          </div>
+      <ol class="grid grid-cols-1 md:grid-cols-3 border-t border-canopy divide-y md:divide-y-0 md:divide-x divide-border">
+        {pipelineStages.map((item, idx) => (
+          <li class="py-6 md:px-6 first:md:pl-0 last:md:pr-0 space-y-2">
+            <div class="text-xs font-mono font-semibold text-forest">Step {idx + 1}</div>
+            <h3 class="text-lg font-bold text-ink">{item.stage}</h3>
+            <p class="text-sm text-slate leading-relaxed">{item.detail}</p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  </section>
+
+  <!-- 5. Three-Tier Reproducible Benchmark Proof -->
+  <section id="benchmark" class="bg-chrome py-16 lg:py-24 border-b border-border">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-12">
+      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+        <div class="max-w-2xl space-y-3">
+          <h2 class="text-2xl sm:text-4xl font-bold tracking-tight text-canopy">
+            Verified on third-party SAP and public procurement datasets.
+          </h2>
+          <p class="text-base text-slate leading-relaxed max-w-[62ch]">
+            Every metric separates third-party open benchmarks, the v{SITE.version} QA scale and privacy suite, and the reproducible synthetic plant model (<code translate="no" class="rounded bg-surface px-1.5 py-0.5 text-xs text-ink border border-border-subtle">seed=202610</code>). Reproduce locally via <code translate="no" class="rounded bg-surface px-1.5 py-0.5 text-xs text-ink border border-border-subtle">tonoplast audit --demo --json</code>.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap gap-3 shrink-0">
+          <a
+            href={SITE.links.externalBenchmarksDoc}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center rounded-lg bg-canopy px-4 py-2.5 text-sm font-semibold text-white hover:bg-forest transition-[background-color] duration-150"
+          >
+            External Benchmarks
+          </a>
+          <a
+            href={SITE.links.qaReadinessDoc}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center rounded-lg border border-border bg-surface px-4 py-2.5 text-sm font-semibold text-ink hover:border-forest transition-[border-color] duration-150"
+          >
+            QA Readiness Report
+          </a>
+        </div>
+      </div>
+
+      <!-- Third-Party Open Dataset Grid (Flat ruled table-style grid, no nested cards) -->
+      <div class="border border-border rounded-lg bg-surface grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-border">
+        {benchmarkEvidence.map((item) => (
+          <article class="p-6 space-y-3 flex flex-col justify-between">
+            <div class="space-y-2">
+              <div class="text-xs font-mono font-medium text-forest">{item.source}</div>
+              <h3 class="text-base font-bold text-ink">{item.dataset}</h3>
+              <p class="text-2xl font-extrabold font-mono text-canopy tabular-nums">{item.headline}</p>
+            </div>
+            <p class="text-xs sm:text-sm text-slate leading-relaxed">{item.detail}</p>
+          </article>
         ))}
       </div>
-    </div>
-  </section>
 
-  <!-- Reproducible Benchmark Proof -->
-  <section id="benchmark" class="py-16 lg:py-24 border-b border-border">
-    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-        <div class="lg:col-span-6 space-y-5">
-          <p class="text-xs font-mono font-semibold uppercase tracking-widest text-forest">
-            Verifiable Proof &bull; Reproducible Locally
-          </p>
-          <h2 class="text-2xl sm:text-4xl font-bold tracking-tight text-canopy">
-            Auditable down to every SQL row. Verify our numbers on your laptop in 30 seconds.
-          </h2>
-          <p class="text-base text-moss leading-relaxed">
-            Every metric on this site comes directly from our open synthetic benchmark (<code class="whitespace-nowrap rounded bg-surface-muted px-1.5 py-0.5 text-xs text-ink">seed=202610</code>) &mdash; never unverified marketing estimates. Run <code class="whitespace-nowrap rounded bg-surface-muted px-1.5 py-0.5 text-xs text-ink">tonoplast audit --demo --json</code> to inspect the exact AP and BOM calculations yourself.
-          </p>
-          <div class="flex flex-wrap gap-3 pt-1">
-            <a
-              href={SITE.links.caseStudy}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center rounded-xl bg-canopy px-5 py-2.5 text-sm font-semibold text-white hover:bg-forest transition-colors"
-            >
-              Read Full Case Study #1 &#8599;
-            </a>
-            <a
-              href={SITE.links.restApi}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center rounded-xl border border-border bg-surface px-5 py-2.5 text-sm font-semibold text-ink hover:border-forest transition-colors"
-            >
-              Inspect REST API Spec &#8599;
-            </a>
-          </div>
+      <!-- Reference Plant Summary Ledger (Flat semantic table, zero nested boxes) -->
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 class="text-lg font-bold text-canopy">
+            Reference Audit Output ({SITE.benchmarks.seedLabel})
+          </h3>
+          <span class="text-xs font-mono text-slate">
+            Currency-neutral figures &middot; 6-sheet Excel export with SHA-256 chain
+          </span>
         </div>
 
-        <div class="lg:col-span-6 rounded-2xl border border-border bg-surface p-6 sm:p-8 shadow-sm space-y-6">
-          <div class="flex items-center justify-between gap-3 border-b border-border-light pb-4">
-            <div>
-              <h3 class="font-bold text-ink">Reference Audit Summary (v{SITE.version})</h3>
-              <p class="text-xs text-moss">Deterministic Reference Model ({SITE.benchmarks.seedLabel})</p>
-            </div>
-            <span class="shrink-0 whitespace-nowrap rounded-md bg-sage-soft px-2.5 py-1 text-xs font-mono font-semibold text-forest">
-              Verified CLI Output
-            </span>
+        <div class="bg-surface border border-border rounded-lg p-3 sm:p-4">
+          <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-border text-left text-sm">
+              <thead class="text-xs font-semibold text-slate">
+                <tr>
+                  <th scope="col" class="px-4 py-3">Reconciliation Metric</th>
+                  <th scope="col" class="px-4 py-3">Measured Output</th>
+                  <th scope="col" class="px-4 py-3">Audit Scope &amp; Provenance</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border-subtle">
+                {plantSummaryRows.map((row) => (
+                  <tr>
+                    <td class="px-4 py-3.5 font-semibold text-ink whitespace-nowrap">{row.metric}</td>
+                    <td class={`px-4 py-3.5 font-mono font-bold tabular-nums whitespace-nowrap ${row.tone}`}>
+                      {row.value}
+                    </td>
+                    <td class="px-4 py-3.5 text-slate">{row.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-
-          <dl class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="rounded-xl border border-border-light bg-ivory/70 p-4">
-              <dt class="text-xs text-moss">3-Way AP Pre-Pay Blocked</dt>
-              <dd class="mt-1 text-2xl font-bold font-mono text-danger tabular-nums">
-                {SITE.benchmarks.apBlockedTotal}
-              </dd>
-              <dd class="text-xs text-moss mt-0.5">{SITE.benchmarks.apBlockedPct} across {SITE.benchmarks.apFlaggedCount}</dd>
-            </div>
-            <div class="rounded-xl border border-border-light bg-ivory/70 p-4">
-              <dt class="text-xs text-moss">False Stoppage Alarms Cleared</dt>
-              <dd class="mt-1 text-2xl font-bold font-mono text-forest tabular-nums">
-                {SITE.benchmarks.falseAlarmsCleared}
-              </dd>
-              <dd class="text-xs text-moss mt-0.5">Net exposure narrowed to {SITE.benchmarks.confirmedNetExposure}</dd>
-            </div>
-            <div class="rounded-xl border border-border-light bg-ivory/70 p-4">
-              <dt class="text-xs text-moss">Phantom Inventory Isolated</dt>
-              <dd class="mt-1 text-2xl font-bold font-mono text-ink tabular-nums">
-                {SITE.benchmarks.phantomUnits} units
-              </dd>
-              <dd class="text-xs text-moss mt-0.5">{SITE.benchmarks.phantomValue} unpickable ERP vs WMS delta</dd>
-            </div>
-            <div class="rounded-xl border border-border-light bg-ivory/70 p-4">
-              <dt class="text-xs text-moss">Audit Deliverable</dt>
-              <dd class="mt-1 text-2xl font-bold font-mono text-canopy tabular-nums">
-                {SITE.benchmarks.exportSheetsCount}
-              </dd>
-              <dd class="text-xs text-moss mt-0.5">Excel packet + SHA-256 integrity chain</dd>
-            </div>
-          </dl>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Quick Install & Editions -->
-  <section class="py-16 lg:py-20 bg-surface border-b border-border">
+  <!-- 6. Quick Install & Editions -->
+  <section class="bg-surface py-16 lg:py-20 border-b border-border">
     <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-8">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div class="space-y-2 max-w-2xl">
-          <p class="text-xs font-mono font-semibold uppercase tracking-widest text-forest">
-            Local-First Deployment
-          </p>
           <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-canopy">
-            Download the Desktop App (Win / Mac) or install via PyPI &amp; Docker in 60 seconds.
+            Install the Desktop App (Win / Mac), PyPI CLI, or Docker container in 60 seconds.
           </h2>
         </div>
         <a href={`${base}download/`} class="text-sm font-semibold text-forest hover:underline shrink-0">
-          Full Download &amp; Install Guide &rarr;
+          Full download &amp; install guide
         </a>
       </div>
 
@@ -288,61 +492,126 @@ const workflowSteps = [
     </div>
   </section>
 
-  <!-- Guided Pilot Audit CTA -->
-  <section id="pilot-audit" class="py-16 lg:py-24">
+  <!-- 7. Guided 15-Minute Offline Pilot Audit -->
+  <section id="pilot-audit" class="surface-dark bg-canopy text-white py-16 lg:py-24">
     <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-      <div class="rounded-3xl bg-canopy text-white p-8 sm:p-12 lg:p-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
         <div class="lg:col-span-7 space-y-5">
-          <span class="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-mono text-sage-soft">
-            Zero Data Leaves Your Network
-          </span>
-          <h2 class="text-2xl sm:text-4xl font-bold tracking-tight">
-            Run a private 15-minute 3-Way AP &amp; shortage audit on one plant export.
+          <h2 class="text-2xl sm:text-4xl font-bold tracking-tight max-w-[26ch]">
+            Run a private 15-minute 3-way AP and shortage audit on one plant export.
           </h2>
-          <p class="text-sm sm:text-base text-white/80 leading-relaxed max-w-2xl">
-            Bring one sample export of your <strong>Purchase Orders</strong>, <strong>GRNs / ASNs</strong>, and <strong>Supplier Invoices</strong> on a screen-share session. We configure your Column Mapper JSON profile live on your own laptop and export the 6-sheet audit workbook together.
+          <p class="text-base text-sage-light leading-relaxed max-w-[60ch]">
+            Bring one anonymized export packet of your <strong>Purchase Orders</strong>, <strong>GRNs / ASNs</strong>, and <strong>Supplier Invoices</strong> on a screen-share walkthrough. We configure your column mapping profile live on your own machine and generate the 6-sheet audit workbook together.
           </p>
-          <div class="flex flex-wrap gap-3 pt-2">
+
+          <div class="flex flex-wrap items-center gap-3 pt-2">
             <a
               href={SITE.links.auditBooking}
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-flex items-center rounded-xl bg-white px-6 py-3 text-sm font-semibold text-canopy hover:bg-sage-soft transition-colors"
+              class="inline-flex items-center rounded-lg bg-white px-5 py-3 text-sm font-semibold text-canopy hover:bg-forest-tint transition-[background-color] duration-150"
             >
-              Connect on LinkedIn for Audit &#8599;
+              Request 15-Min Offline Audit
             </a>
             <a
-              href={SITE.links.discussions}
+              href={SITE.links.linkedin}
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-flex items-center rounded-xl border border-white/25 px-5 py-3 text-sm font-semibold text-white hover:bg-white/10 transition-colors"
+              class="inline-flex items-center rounded-lg border border-white/30 px-5 py-3 text-sm font-semibold text-white hover:bg-white/10 transition-[background-color] duration-150"
             >
-              Ask on GitHub Discussions &#8599;
+              Message on LinkedIn
             </a>
+            <button
+              type="button"
+              id="copy-audit-msg-btn"
+              class="inline-flex items-center rounded-lg border border-white/30 px-4 py-3 text-sm font-semibold text-sage-light hover:bg-white/10 hover:text-white transition-[background-color,color] duration-150"
+            >
+              Copy Audit Intro Message
+            </button>
+            <span id="copy-audit-status" class="sr-only" aria-live="polite"></span>
           </div>
         </div>
 
-        <div class="lg:col-span-5 rounded-2xl border border-white/15 bg-white/5 p-6 space-y-4">
-          <h3 class="text-sm font-mono uppercase tracking-wider text-sage-soft">What to bring (staying on your laptop)</h3>
-          <ul class="space-y-3 text-sm text-white/85">
-            <li class="flex items-start gap-2.5">
-              <span class="mt-0.5 text-sage-soft font-mono">1.</span>
-              <span>Open &amp; recent <strong>Purchase Orders</strong> (.csv / .xlsx, e.g. SAP ME2N, Tally, or Zoho)</span>
+        <div class="lg:col-span-5 lg:border-l lg:border-white/20 lg:pl-8 space-y-5">
+          <h3 class="text-base font-bold text-white">What to keep ready on your laptop</h3>
+          <ol class="space-y-3.5 text-sm text-sage-light divide-y divide-white/15">
+            <li class="pt-3 first:pt-0 flex items-baseline gap-3">
+              <span class="font-mono text-xs text-white/80 shrink-0">1.</span>
+              <span>Open and recent <strong class="text-white">Purchase Orders</strong> (.csv or .xlsx from SAP ME2N, Tally, or Zoho)</span>
             </li>
-            <li class="flex items-start gap-2.5">
-              <span class="mt-0.5 text-sage-soft font-mono">2.</span>
-              <span><strong>Goods Receipt / ASN dispatch log</strong> with supplier SKU &amp; unit-of-measure columns</span>
+            <li class="pt-3 flex items-baseline gap-3">
+              <span class="font-mono text-xs text-white/80 shrink-0">2.</span>
+              <span><strong class="text-white">Goods Receipt / ASN dispatch log</strong> with supplier SKU and unit-of-measure columns</span>
             </li>
-            <li class="flex items-start gap-2.5">
-              <span class="mt-0.5 text-sage-soft font-mono">3.</span>
-              <span><strong>Pending Supplier Invoices</strong> queued for accounts payable release</span>
+            <li class="pt-3 flex items-baseline gap-3">
+              <span class="font-mono text-xs text-white/80 shrink-0">3.</span>
+              <span><strong class="text-white">Pending Supplier Invoices</strong> queued for accounts payable release</span>
             </li>
-          </ul>
-          <div class="pt-3 border-t border-white/15 text-xs text-white/65">
-            Community Edition runs offline under MIT License &mdash; keep your profile &amp; engine forever. <a href={`${base}pricing/`} class="underline text-sage-soft">Compare editions</a>.
-          </div>
+          </ol>
+          <p class="pt-4 border-t border-white/20 text-xs text-sage-light leading-relaxed">
+            Community Edition runs offline under MIT License — you keep your mapping profile and engine permanently. <a href={`${base}pricing/`} class="underline text-white hover:text-forest-tint">Compare editions</a>.
+          </p>
         </div>
       </div>
     </div>
   </section>
+
+  <script>
+    const inspector = document.querySelector('[data-line-inspector]');
+    if (inspector) {
+      const tabs = Array.from(inspector.querySelectorAll<HTMLButtonElement>('[data-line-target]'));
+      const panels = Array.from(inspector.querySelectorAll<HTMLElement>('[data-line-panel]'));
+
+      const activateLine = (targetTab: HTMLButtonElement, moveFocus = false) => {
+        const target = targetTab.dataset.lineTarget;
+        tabs.forEach((tab) => {
+          const active = tab.dataset.lineTarget === target;
+          tab.setAttribute('aria-selected', String(active));
+          tab.tabIndex = active ? 0 : -1;
+          tab.classList.toggle('bg-surface', active);
+          tab.classList.toggle('shadow-2xs', active);
+          tab.classList.toggle('font-semibold', active);
+          tab.classList.toggle('text-canopy', active);
+          tab.classList.toggle('text-slate', !active);
+        });
+        panels.forEach((panel) => {
+          panel.classList.toggle('hidden', panel.dataset.linePanel !== target);
+        });
+        if (moveFocus) targetTab.focus();
+      };
+
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => activateLine(tab));
+        tab.addEventListener('keydown', (e) => {
+          let nextIdx: number | null = null;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowRight') nextIdx = (index + 1) % tabs.length;
+          else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') nextIdx = (index - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = tabs.length - 1;
+          if (nextIdx !== null) {
+            e.preventDefault();
+            activateLine(tabs[nextIdx], true);
+          }
+        });
+      });
+    }
+
+    const auditBtn = document.getElementById('copy-audit-msg-btn');
+    const auditStatus = document.getElementById('copy-audit-status');
+    auditBtn?.addEventListener('click', async () => {
+      const msg =
+        'Hi — we want to run a 15-min offline Tonoplast 3-way AP / BOM audit on 1 anonymized week of our PO + GRN + invoice exports (runs locally on our machine).';
+      try {
+        await navigator.clipboard.writeText(msg);
+        auditBtn.textContent = 'Copied Audit Message';
+        if (auditStatus) auditStatus.textContent = 'Audit request message copied to clipboard.';
+        setTimeout(() => {
+          auditBtn.textContent = 'Copy Audit Intro Message';
+          if (auditStatus) auditStatus.textContent = '';
+        }, 2200);
+      } catch {
+        if (auditStatus) auditStatus.textContent = 'Clipboard unavailable.';
+      }
+    });
+  </script>
 </BaseLayout>

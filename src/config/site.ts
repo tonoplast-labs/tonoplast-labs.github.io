@@ -3,7 +3,7 @@ export const SITE = {
   tagline: 'Local-first operational supply chain reconciliation & 3-way AP defense.',
   version: '0.3.7',
   license: 'MIT Open Core',
-  // Override via SITE_URL env when moving to a custom domain; update auditBooking when a scheduling URL or mailbox is ready.
+  // Override via PUBLIC_AUDIT_BOOKING_URL when a Cal.com / Calendly scheduling link or dedicated email is set.
   links: {
     website: 'https://tonoplast-labs.github.io/',
     github: 'https://github.com/tonoplast-labs/tonoplast',
@@ -12,7 +12,10 @@ export const SITE = {
     desktopWindowsPortable: 'https://github.com/tonoplast-labs/tonoplast/releases/latest/download/tonoplast-desktop-windows-x64.zip',
     desktopMacos: 'https://github.com/tonoplast-labs/tonoplast/releases/latest/download/tonoplast-desktop-macos.dmg',
     discussions: 'https://github.com/tonoplast-labs/tonoplast/discussions',
+    auditDiscussion: 'https://github.com/tonoplast-labs/tonoplast/discussions/new?category=q-a&title=15-Min+Offline+Pilot+Audit+Request',
     issues: 'https://github.com/tonoplast-labs/tonoplast/issues',
+    externalBenchmarksDoc: 'https://github.com/tonoplast-labs/tonoplast/blob/main/qa/EXTERNAL_BENCHMARKS.md',
+    qaReadinessDoc: 'https://github.com/tonoplast-labs/tonoplast/blob/main/qa/RELEASE_READINESS.md',
     security: 'https://github.com/tonoplast-labs/tonoplast/blob/main/SECURITY.md',
     mitLicense: 'https://github.com/tonoplast-labs/tonoplast/blob/main/LICENSE',
     roadmap: 'https://github.com/tonoplast-labs/tonoplast/blob/main/ROADMAP.md',
@@ -25,7 +28,32 @@ export const SITE = {
     pypi: 'https://pypi.org/project/tonoplast/',
     ghcr: 'https://github.com/tonoplast-labs/tonoplast/pkgs/container/tonoplast',
     linkedin: 'https://www.linkedin.com/company/tonoplast/',
-    auditBooking: 'https://www.linkedin.com/company/tonoplast/',
+    auditBooking:
+      import.meta.env.PUBLIC_AUDIT_BOOKING_URL ||
+      'https://github.com/tonoplast-labs/tonoplast/discussions/new?category=q-a&title=15-Min+Offline+Pilot+Audit+Request',
+  },
+  externalBenchmarks: {
+    bpicItemsEvaluated: '4,678 3-way items',
+    bpicSampleLabel: '5,000 PO items · 32,686 SAP P2P events',
+    bpicReconcileTime: '1.74s',
+    bpicCaught: '57 / 57 (100%)',
+    bpicCleanMatches: '4,125 clean (0 false flags)',
+    austinRows: '324,415 PO lines',
+    austinDetail: '169,591 POs · 5,797 vendors',
+    austinIngestTime: '3.63s',
+    austinAutoMap: '7 / 7 PO headers (100%)',
+    austinUomCoverage: '98.92% UOM coverage (40 codes)',
+    zugferdExtracted: '79 / 151 PDFs (793 rows)',
+    zugferdTime: '15.53s',
+    zugferdHonestNote: '72 borderless PDFs flagged cleanly for OCR/layout',
+  },
+  qaVerified: {
+    scaleTotal: '1M rows in 30.05s',
+    scaleDetail: '100k in ~4.5s · 1.17s recursive BOM',
+    chaosF1: 'F1 = 1.00 (32/32 SKUs)',
+    chaosDetail: '18/18 EU/IN/US numbers · 0 fabricated weights',
+    privacyCalls: '0 outbound calls',
+    privacyDetail: 'OWASP exploit suite + formula-safe XLSX',
   },
   benchmarks: {
     seedLabel: 'seed=202610 synthetic Chakan plant model',
